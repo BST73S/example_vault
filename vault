@@ -1,0 +1,210 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Family Wi-Fi Vault</title>
+<style>
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; min-height: 100vh; display: flex; justify-content: center; align-items: flex-start;
+    background: #f3f4f6; color: #1f2937; padding: 16px;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  }
+  .card { width: 100%; max-width: 440px; background: #fff; border-radius: 16px; margin: 8px auto; padding: 24px; box-shadow: 0 4px 20px rgba(0,0,0,.08); }
+  .setup { border: 2px dashed #f59e0b; }
+  .setup h1 { color: #b45309; }
+  h1 { margin: 0 0 4px; font-size: 1.4rem; }
+  h2 { font-size: 1rem; margin: 22px 0 4px; }
+  p.sub { margin: 0 0 16px; color: #6b7280; font-size: .95rem; }
+  label { display: block; margin: 14px 0 6px; font-weight: 600; font-size: .95rem; }
+  input { width: 100%; padding: 12px; font-size: 16px; border: 1px solid #d1d5db; border-radius: 10px; background: #fff; }
+  input:focus { outline: 2px solid #2563eb; border-color: #2563eb; }
+  .pair { margin-top: 12px; padding: 12px; border: 1px solid #e5e7eb; border-radius: 12px; background: #fafafa; }
+  .pair input + input { margin-top: 8px; }
+  button { width: 100%; margin-top: 18px; padding: 14px; font-size: 1rem; font-weight: 600; color: #fff; background: #2563eb; border: 0; border-radius: 10px; cursor: pointer; }
+  button.alt { background: #fff; color: #2563eb; border: 1px solid #2563eb; margin-top: 10px; }
+  button:disabled { opacity: .6; }
+  .msg { margin-top: 16px; padding: 12px; border-radius: 10px; font-size: .95rem; display: none; word-break: break-word; }
+  .err { background: #fee2e2; color: #991b1b; display: block; }
+  .ok  { background: #dcfce7; color: #166534; display: block; }
+  .secret { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 1.15rem; font-weight: 700; user-select: all; }
+  small { color: #6b7280; display: block; margin-top: 8px; }
+  ol { padding-left: 20px; color: #374151; font-size: .92rem; }
+  .warn { margin-top: 14px; font-size: .85rem; color: #92400e; background: #fef3c7; border-radius: 10px; padding: 10px; }
+</style>
+</head>
+<body>
+
+<div class="card" id="card">
+  <h1>Family Wi-Fi Vault</h1>
+  <p class="sub">If you only see this message, your viewer is blocking scripts. Open this file directly in Safari or Chrome (not a preview in Files, Mail or Messages).</p>
+</div>
+
+<script id="app">
+/* ============================================================
+   FAMILY WI-FI VAULT
+   A static page that hides your Wi-Fi password behind questions only
+   your family can answer. Nothing is sent anywhere; it all runs in
+   the browser.
+
+   HOW TO MAKE YOUR OWN
+   1) Open this file in Chrome or Safari. It starts in SETUP MODE.
+   2) Type 3 to 5 private questions + answers, your Wi-Fi name and
+      password, then press "Seal and build file".
+   3) Press "Download my vault" and send THAT file to family.
+   Never send this setup copy's answers or the password in plain text.
+   ============================================================ */
+
+// The two values below are filled in automatically when you download your vault.
+const QUESTIONS = /*Q*/[]/*Q*/;
+const PAYLOAD = /*P*/""/*P*/;
+
+/* ---------------- crypto (AES-256-GCM, key from answers via PBKDF2) ---------------- */
+const ITER = 600000;
+const enc = new TextEncoder(), dec = new TextDecoder();
+const norm = s => s.toLowerCase().replace(/[^a-z0-9]/g, "");
+const joinAnswers = arr => arr.map(norm).join("|");
+const b64 = u8 => btoa(String.fromCharCode(...u8));
+const unb64 = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
+
+async function deriveKey(answers, salt) {
+  const base = await crypto.subtle.importKey("raw", enc.encode(joinAnswers(answers)), "PBKDF2", false, ["deriveKey"]);
+  return crypto.subtle.deriveKey(
+    { name: "PBKDF2", salt, iterations: ITER, hash: "SHA-256" },
+    base, { name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
+}
+async function seal(answers, secret) {
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const key = await deriveKey(answers, salt);
+  const ct = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, enc.encode(secret)));
+  const out = new Uint8Array(28 + ct.length);
+  out.set(salt, 0); out.set(iv, 16); out.set(ct, 28);
+  return b64(out);
+}
+async function unseal(answers, payload) {
+  const data = unb64(payload);
+  const key = await deriveKey(answers, data.slice(0, 16));
+  const pt = await crypto.subtle.decrypt({ name: "AES-GCM", iv: data.slice(16, 28) }, key, data.slice(28));
+  return dec.decode(pt);
+}
+
+/* ---------------- helpers ---------------- */
+const card = document.getElementById("card");
+const ORIGINAL_CARD = card.innerHTML;
+const esc = s => String(s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const show = (el, cls, html) => { el.className = "msg " + cls; el.innerHTML = html; };
+const MAXQ = 5, MINQ = 3;
+
+// Build the finished vault file from this page (reset to its pristine look).
+function buildFile(questions, payload) {
+  const clone = document.documentElement.cloneNode(true);
+  const c = clone.querySelector("#card");
+  c.innerHTML = ORIGINAL_CARD; c.className = "card";
+  let html = "<!DOCTYPE html>\n" + clone.outerHTML;
+  const safe = s => s.replace(/</g, "\\u003c");
+  html = html.replace(/\/\*Q\*\/[\s\S]*?\/\*Q\*\//, () => "/*" + "Q*/" + safe(JSON.stringify(questions)) + "/*" + "Q*/");
+  html = html.replace(/\/\*P\*\/[\s\S]*?\/\*P\*\//, () => "/*" + "P*/" + JSON.stringify(payload) + "/*" + "P*/");
+  return html;
+}
+
+/* ---------------- UI ---------------- */
+const setupMode = PAYLOAD.trim() === "";
+
+if (!(window.crypto && crypto.subtle)) {
+  card.innerHTML = `<h1>Family Wi-Fi Vault</h1><div class="msg err">This browser can't run the secure unlock here. Open the file directly in Chrome or Safari.</div>`;
+
+} else if (setupMode) {
+  card.className = "card setup";
+  let pairs = "";
+  for (let i = 0; i < MAXQ; i++) {
+    pairs += `<div class="pair">
+      <input id="q${i}" type="text" placeholder="Question ${i + 1}${i < MINQ ? "" : " (optional)"}" autocomplete="off" spellcheck="false">
+      <input id="a${i}" type="text" placeholder="Answer" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false">
+    </div>`;
+  }
+  card.innerHTML = `
+    <h1>Setup mode</h1>
+    <p class="sub">Only you should see this page. Make your own vault in 3 steps.</p>
+    <h2>1. Questions and answers</h2>
+    <p class="sub">Pick memories only your family knows. Avoid anything on social media, old photos or school pages. Capitals, spaces and punctuation are ignored.</p>
+    ${pairs}
+    <h2>2. The Wi-Fi details</h2>
+    <label for="ssid">Wi-Fi name</label>
+    <input id="ssid" type="text" autocomplete="off" autocapitalize="none" spellcheck="false">
+    <label for="pw">Wi-Fi password</label>
+    <input id="pw" type="text" autocomplete="off" autocapitalize="none" spellcheck="false">
+    <h2>3. Seal it</h2>
+    <button id="go">Seal and build file</button>
+    <div id="out" class="msg"></div>`;
+
+  document.getElementById("go").onclick = async () => {
+    const out = document.getElementById("out"), btn = document.getElementById("go");
+    const qs = [], as = [];
+    for (let i = 0; i < MAXQ; i++) {
+      const q = document.getElementById("q" + i).value.trim(), a = document.getElementById("a" + i).value;
+      if (!q && !norm(a)) continue;
+      if (!q || !norm(a)) return show(out, "err", `Question ${i + 1}: fill in both the question and the answer, or clear both.`);
+      qs.push(q); as.push(a);
+    }
+    const ssid = document.getElementById("ssid").value.trim(), pw = document.getElementById("pw").value;
+    if (qs.length < MINQ) return show(out, "err", `Use at least ${MINQ} questions.`);
+    if (!ssid || !pw) return show(out, "err", "Fill in the Wi-Fi name and password.");
+    btn.disabled = true; show(out, "ok", "Sealing (takes a second)…");
+    try {
+      const secret = JSON.stringify({ ssid, pw });
+      const code = await seal(as, secret);
+      const check = (await unseal(as, code)) === secret ? "Self-test passed." : "Self-test FAILED.";
+      const html = buildFile(qs, code);
+      show(out, "ok", `${check}<br>Your vault is ready. Download it and send that file to family.<button id="dl">Download my vault</button><small>The real password is not in the file. Keep your own copy of it. If the family forgets the answers, nobody can open the vault.</small>`);
+      document.getElementById("dl").onclick = () => {
+        const url = URL.createObjectURL(new Blob([html], { type: "text/html" }));
+        const a = document.createElement("a");
+        a.href = url; a.download = "family-wifi-vault.html";
+        document.body.appendChild(a); a.click(); a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 5000);
+      };
+    } catch (e) {
+      show(out, "err", "Something went wrong while sealing. Try Chrome or Safari.");
+    }
+    btn.disabled = false;
+  };
+
+} else {
+  const fields = QUESTIONS.map((q, i) =>
+    `<label for="a${i}">${i + 1}. ${esc(q)}</label>
+     <input id="a${i}" type="text" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false">`).join("");
+  card.innerHTML = `
+    <h1>Family Wi-Fi Vault</h1>
+    <p class="sub">Answer every question to see the Wi-Fi details.</p>
+    ${fields}
+    <button id="go">Unlock</button>
+    <div id="out" class="msg"></div>
+    <div class="warn">Please don't forward this file outside the family, and don't post it online.</div>`;
+  document.getElementById("go").onclick = async () => {
+    const out = document.getElementById("out"), btn = document.getElementById("go");
+    const a = QUESTIONS.map((_, i) => document.getElementById("a" + i).value);
+    if (a.some(x => !norm(x))) return show(out, "err", "Please answer every question.");
+    btn.disabled = true; show(out, "ok", "Checking…");
+    try {
+      const d = JSON.parse(await unseal(a, PAYLOAD.trim()));
+      show(out, "ok", `Wi-Fi name:<br><span class="secret" id="s1"></span><br><br>Password:<br><span class="secret" id="s2"></span>
+        <button class="alt" id="cp">Copy password</button>`);
+      out.querySelector("#s1").textContent = d.ssid;
+      out.querySelector("#s2").textContent = d.pw;
+      document.getElementById("cp").onclick = async e => {
+        try { await navigator.clipboard.writeText(d.pw); e.target.textContent = "Copied"; }
+        catch (_) { e.target.textContent = "Press and hold the password to copy"; }
+      };
+    } catch (e) {
+      if (e && e.name === "OperationError") show(out, "err", "Not quite right. Check your answers and try again.");
+      else show(out, "err", "This file looks damaged. Ask for a fresh copy.");
+    }
+    btn.disabled = false;
+  };
+}
+</script>
+</body>
+</html>
